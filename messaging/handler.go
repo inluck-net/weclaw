@@ -496,17 +496,16 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 		return
 	}
 
-	// Send typing indicator
-	go func() {
-		if typingErr := SendTypingState(ctx, client, msg.FromUserID, msg.ContextToken); typingErr != nil {
-			log.Printf("[handler] failed to send typing state: %v", typingErr)
-		}
-	}()
-
 	if len(knownNames) == 1 {
-		// Single agent
+		// Single agent (shows and refreshes "typing…" itself until the reply is ready)
 		h.sendToNamedAgent(ctx, client, msg, knownNames[0], message, clientID)
 	} else {
+		// Send typing indicator once; replies arrive at different times
+		go func() {
+			if typingErr := SendTypingState(ctx, client, msg.FromUserID, msg.ContextToken); typingErr != nil {
+				log.Printf("[handler] failed to send typing state: %v", typingErr)
+			}
+		}()
 		// Multi-agent broadcast: parallel dispatch, send replies as they arrive
 		h.broadcastToAgents(ctx, client, msg, knownNames, message)
 	}
@@ -514,11 +513,8 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 
 // sendToDefaultAgent sends the message to the default agent and replies.
 func (h *Handler) sendToDefaultAgent(ctx context.Context, client *ilink.Client, msg ilink.WeixinMessage, text, clientID string) {
-	go func() {
-		if typingErr := SendTypingState(ctx, client, msg.FromUserID, msg.ContextToken); typingErr != nil {
-			log.Printf("[handler] failed to send typing state: %v", typingErr)
-		}
-	}()
+	stopTyping := StartTypingKeepalive(ctx, client, msg.FromUserID, msg.ContextToken)
+	defer stopTyping()
 
 	h.mu.RLock()
 	defaultName := h.defaultName
@@ -537,6 +533,7 @@ func (h *Handler) sendToDefaultAgent(ctx context.Context, client *ilink.Client, 
 		reply = "[echo] " + text
 	}
 
+	stopTyping()
 	h.sendReplyWithMedia(ctx, client, msg, defaultName, reply, clientID)
 }
 
@@ -550,10 +547,13 @@ func (h *Handler) sendToNamedAgent(ctx context.Context, client *ilink.Client, ms
 		return
 	}
 
+	stopTyping := StartTypingKeepalive(ctx, client, msg.FromUserID, msg.ContextToken)
+	defer stopTyping()
 	reply, err := h.chatWithAgent(ctx, ag, client, msg, message)
 	if err != nil {
 		reply = fmt.Sprintf("Error: %v", err)
 	}
+	stopTyping()
 	h.sendReplyWithMedia(ctx, client, msg, name, reply, clientID)
 }
 
