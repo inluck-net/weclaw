@@ -1,0 +1,41 @@
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// A Read of an image puts its base64 into one stream-json line; a ~500 KB PNG
+// produces a ~1.3 MB line (measured with claude 2.1.332). The reply comes after
+// it and must not be lost.
+func TestChatClaudeSurvivesOversizedStreamLine(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	big := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(big, []byte(strings.Repeat("A", 2*1024*1024)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\n" +
+		"echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}'\n" +
+		"printf '{\"type\":\"user\",\"session_id\":\"s1\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"'\n" +
+		"cat " + big + "\n" +
+		"printf '\"}]}}\\n'\n" +
+		"echo '{\"type\":\"assistant\",\"session_id\":\"s1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"v3 is ready\"}]}}'\n" +
+		"echo '{\"type\":\"result\",\"session_id\":\"s1\",\"result\":\"v3 is ready\",\"is_error\":false}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	a := NewCLIAgent(CLIAgentConfig{Name: "claude", Command: fake, Cwd: dir})
+	got, err := a.Chat(context.Background(), "conv1", "hi")
+	if err != nil {
+		t.Fatalf("Chat returned error: %v", err)
+	}
+	if got != "v3 is ready" {
+		t.Fatalf("Chat = %q, want %q", got, "v3 is ready")
+	}
+}

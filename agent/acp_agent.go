@@ -278,7 +278,7 @@ func (a *ACPAgent) Start(ctx context.Context) error {
 	log.Printf("[acp] started subprocess (command=%s, pid=%d)", a.command, pid)
 
 	a.scanner = bufio.NewScanner(stdout)
-	a.scanner.Buffer(make([]byte, 0, 4*1024*1024), 4*1024*1024) // 4MB
+	a.scanner.Buffer(make([]byte, 0, 4*1024*1024), maxStreamLineBytes) // images/files can exceed 4 MB
 	a.started = true
 
 	// Start reading loop

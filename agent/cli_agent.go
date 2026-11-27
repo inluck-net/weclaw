@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -37,6 +38,10 @@ type CLIAgentConfig struct {
 	Model        string
 	SystemPrompt string
 }
+
+// maxStreamLineBytes caps one stream-json / JSON-RPC line from an agent. Lines
+// carrying base64 images or files can be several MB.
+const maxStreamLineBytes = 64 * 1024 * 1024
 
 // NewCLIAgent creates a new CLI agent.
 func NewCLIAgent(cfg CLIAgentConfig) *CLIAgent {
@@ -181,7 +186,10 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 	var assistantTexts []string
 
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024) // 1MB buffer for large responses
+	// A Read of an image puts its base64 on one stream-json line (~1.3 MB for a
+	// ~500 KB PNG), so the old 1 MB cap silently ended parsing mid-turn and the
+	// final reply was lost ("returned empty response").
+	scanner.Buffer(make([]byte, 0, 1024*1024), maxStreamLineBytes)
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -216,6 +224,12 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 				}
 			}
 		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		// Never leave the child blocked on a full pipe: drain whatever is left.
+		log.Printf("[cli] stdout read error (command=%s, pid=%d): %v; draining remaining output", a.command, cmd.Process.Pid, err)
+		_, _ = io.Copy(io.Discard, stdout)
 	}
 
 	// If the result event had an empty result, fall back to accumulated assistant texts.
