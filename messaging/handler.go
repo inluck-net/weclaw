@@ -51,6 +51,7 @@ type Handler struct {
 	activityMu   sync.Mutex
 	lastActivity map[string]time.Time // agent|user -> last finished run
 	activityPath string
+	compactedAt  map[string]time.Time // agent|user -> lastActivity value already handled by idle compaction
 }
 
 // ContextTokens exposes the per-user context-token cache (used by the

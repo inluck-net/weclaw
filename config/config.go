@@ -21,6 +21,8 @@ type Config struct {
 	IdleResetMinutes          int    `json:"idle_reset_minutes,omitempty"`          // 0 = never
 	NewSessionPrompt          string `json:"new_session_prompt,omitempty"`          // warm-up turn after /new
 	ProgressTextMinChars      int    `json:"progress_text_min_chars,omitempty"`     // send mid-turn text ≥ N chars (0 = off)
+	IdleCompactMinutes        int    `json:"idle_compact_minutes,omitempty"`        // compact a quiet session after N min (0 = off)
+	IdleCompactMinTokens      int    `json:"idle_compact_min_tokens,omitempty"`     // ...if its context is at least this big
 }
 
 // HeartbeatConfig holds heartbeat runner configuration.

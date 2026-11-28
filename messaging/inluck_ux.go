@@ -7,6 +7,7 @@ package messaging
 //     command that publishes the file and prints a URL, and send the link.
 //   - idle reset: start a fresh agent session after a long quiet gap.
 //   - /new warm-up: after a reset, run one greeting turn (as OpenClaw does).
+//   - idle compaction: see inluck_compact.go.
 
 import (
 	"context"
@@ -32,6 +33,8 @@ type UXOptions struct {
 	IdleReset                 time.Duration // 0 = never
 	NewSessionPrompt          string        // "" = no warm-up turn after /new
 	ProgressTextMinChars      int           // 0 = off; else send mid-turn text of at least this many characters
+	IdleCompactAfter          time.Duration // 0 = off; compact a quiet session after this long
+	IdleCompactMinTokens      int           // only compact sessions at least this large
 }
 
 // SetUXOptions configures the fork features.
@@ -39,7 +42,7 @@ func (h *Handler) SetUXOptions(o UXOptions) {
 	h.mu.Lock()
 	h.ux = o
 	h.mu.Unlock()
-	if o.IdleReset > 0 {
+	if o.IdleReset > 0 || o.IdleCompactAfter > 0 {
 		h.loadLastActivity()
 	}
 }

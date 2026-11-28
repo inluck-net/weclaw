@@ -134,6 +134,8 @@ func runStart(cmd *cobra.Command, args []string) error {
 		IdleReset:                 time.Duration(cfg.IdleResetMinutes) * time.Minute,
 		NewSessionPrompt:          cfg.NewSessionPrompt,
 		ProgressTextMinChars:      cfg.ProgressTextMinChars,
+		IdleCompactAfter:          time.Duration(cfg.IdleCompactMinutes) * time.Minute,
+		IdleCompactMinTokens:      cfg.IdleCompactMinTokens,
 	})
 
 	// Set save directory for images/files if configured
@@ -197,6 +199,8 @@ func runStart(cmd *cobra.Command, args []string) error {
 			handler.SetDefaultAgent(initialDefaultAgent, ag)
 		}
 	}()
+
+	go handler.RunIdleCompactor(ctx)
 
 	// Start HTTP API server for sending messages
 	var clients []*ilink.Client
