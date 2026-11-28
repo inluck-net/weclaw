@@ -721,7 +721,8 @@ func (h *Handler) chatWithAgentAttachments(ctx context.Context, ag agent.Agent, 
 			idleNote = fmt.Sprintf("（距上次对话已 %s，已自动开新会话）\n", humanGap(gap))
 		}
 	}
-	defer h.touchActivity(key, time.Now())
+	// Record when the run ends, not when it starts (defer args are evaluated now).
+	defer func() { h.touchActivity(key, time.Now()) }()
 
 	interimCb, interimCount := h.interimSender(ctx, client, msg, info.Name)
 	if client != nil {

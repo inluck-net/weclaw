@@ -83,6 +83,7 @@ func (h *Handler) idleCompactPass(ctx context.Context, now time.Time) {
 		}
 		tokens, known := c.ContextTokens(userID)
 		if !known || tokens < ux.IdleCompactMinTokens {
+			log.Printf("[compact] %s idle %s: skipped (tokens=%d known=%v, min %d)", key, gap.Round(time.Minute), tokens, known, ux.IdleCompactMinTokens)
 			h.markCompacted(key, last)
 			continue
 		}

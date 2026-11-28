@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/fastclaw-ai/weclaw/ilink"
 )
 
 type fakeCompactAgent struct {
@@ -80,5 +82,25 @@ func TestIdleCompactOffByDefault(t *testing.T) {
 	h.idleCompactPass(context.Background(), time.Now())
 	if len(ag.compacted) != 0 {
 		t.Fatal("compacted with the feature off")
+	}
+}
+
+type slowAgent struct{ fakeAgent }
+
+func (s *slowAgent) Chat(context.Context, string, string) (string, error) {
+	time.Sleep(200 * time.Millisecond)
+	return "ok", nil
+}
+
+func TestActivityRecordedWhenRunEnds(t *testing.T) {
+	h := newTestHandler()
+	ag := &slowAgent{fakeAgent{infoName: "claude"}}
+	start := time.Now()
+	h.chatWithAgent(context.Background(), ag, nil, ilink.WeixinMessage{FromUserID: "u1"}, "hi")
+	h.activityMu.Lock()
+	got := h.lastActivity[activityKey("claude", "u1")]
+	h.activityMu.Unlock()
+	if got.Sub(start) < 200*time.Millisecond {
+		t.Fatalf("activity recorded %s after start, want the end of the run (>=200ms)", got.Sub(start))
 	}
 }
