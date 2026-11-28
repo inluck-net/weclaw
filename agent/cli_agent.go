@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // CLIAgent invokes a local CLI agent (claude, codex, etc.) via streaming JSON.
@@ -186,6 +187,8 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 	var assistantTexts []string
 	var earlier []string // superseded results (joined into the reply when no callback)
 	onInterim := interimReplyFrom(ctx)
+	onProgress, progressMin := progressTextFrom(ctx)
+	var progressText string
 	// flushResult hands out the pending result once the agent is seen working
 	// again after it (a later turn follows), so it is not overwritten.
 	flushResult := func() {
@@ -247,6 +250,14 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 				for _, c := range event.Message.Content {
 					if c.Type == "text" && c.Text != "" {
 						assistantTexts = append(assistantTexts, c.Text)
+						progressText = c.Text
+					}
+					if c.Type == "tool_use" {
+						// Text followed by a tool call is mid-turn progress, not the answer.
+						if onProgress != nil && utf8.RuneCountInString(strings.TrimSpace(progressText)) >= progressMin {
+							onProgress(strings.TrimSpace(progressText))
+						}
+						progressText = ""
 					}
 				}
 			}

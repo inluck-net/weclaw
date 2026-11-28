@@ -20,6 +20,7 @@ type Config struct {
 	AttachmentFallbackCommand string `json:"attachment_fallback_command,omitempty"` // <cmd> <file> → prints URL
 	IdleResetMinutes          int    `json:"idle_reset_minutes,omitempty"`          // 0 = never
 	NewSessionPrompt          string `json:"new_session_prompt,omitempty"`          // warm-up turn after /new
+	ProgressTextMinChars      int    `json:"progress_text_min_chars,omitempty"`     // send mid-turn text ≥ N chars (0 = off)
 }
 
 // HeartbeatConfig holds heartbeat runner configuration.

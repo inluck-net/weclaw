@@ -725,6 +725,9 @@ func (h *Handler) chatWithAgentAttachments(ctx context.Context, ag agent.Agent, 
 	interimCb, interimCount := h.interimSender(ctx, client, msg, info.Name)
 	if client != nil {
 		ctx = agent.WithInterimReply(ctx, interimCb)
+		if ux.ProgressTextMinChars > 0 {
+			ctx = agent.WithProgressText(ctx, ux.ProgressTextMinChars, h.progressSender(ctx, client, msg, info.Name))
+		}
 	}
 
 	var reply string

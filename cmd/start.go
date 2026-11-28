@@ -133,6 +133,7 @@ func runStart(cmd *cobra.Command, args []string) error {
 		AttachmentFallbackCommand: cfg.AttachmentFallbackCommand,
 		IdleReset:                 time.Duration(cfg.IdleResetMinutes) * time.Minute,
 		NewSessionPrompt:          cfg.NewSessionPrompt,
+		ProgressTextMinChars:      cfg.ProgressTextMinChars,
 	})
 
 	// Set save directory for images/files if configured

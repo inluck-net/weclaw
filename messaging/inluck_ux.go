@@ -31,6 +31,7 @@ type UXOptions struct {
 	AttachmentFallbackCommand string        // argv[0] path; called as <cmd> <file>, prints a URL
 	IdleReset                 time.Duration // 0 = never
 	NewSessionPrompt          string        // "" = no warm-up turn after /new
+	ProgressTextMinChars      int           // 0 = off; else send mid-turn text of at least this many characters
 }
 
 // SetUXOptions configures the fork features.
@@ -251,3 +252,22 @@ func (h *Handler) newSessionGreeting(ctx context.Context, client *ilink.Client, 
 	}
 	return reply, true
 }
+
+// progressSender sends mid-turn agent text (a finding written before the next
+// tool call) so the user isn't left with only "typing…" for minutes.
+func (h *Handler) progressSender(ctx context.Context, client *ilink.Client, msg ilink.WeixinMessage, agentName string) func(string) {
+	var last time.Time
+	return func(text string) {
+		if !last.IsZero() && time.Since(last) < progressMinGap {
+			log.Printf("[handler] progress text skipped (sent one %s ago)", time.Since(last).Round(time.Second))
+			return
+		}
+		last = time.Now()
+		log.Printf("[handler] sending progress text to %s (%d chars)", msg.FromUserID, len(text))
+		h.sendReplyWithMedia(ctx, client, msg, agentName, text, NewClientID())
+	}
+}
+
+// progressMinGap: at most one progress message per 45 s so a long turn can't
+// flood the chat (judgment call).
+var progressMinGap = 45 * time.Second

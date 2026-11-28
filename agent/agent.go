@@ -168,3 +168,26 @@ func interimReplyFrom(ctx context.Context) func(string) {
 	cb, _ := ctx.Value(interimReplyKey{}).(func(string))
 	return cb
 }
+
+type progressTextKey struct{}
+
+type progressText struct {
+	minRunes int
+	cb       func(string)
+}
+
+// WithProgressText attaches a callback for text the agent writes mid-turn
+// (text followed by another tool call). In a terminal the user sees this as it
+// streams; in WeChat only the end of the turn arrives, so long turns look like
+// silence. Texts shorter than minRunes ("let me check…") are skipped.
+func WithProgressText(ctx context.Context, minRunes int, cb func(string)) context.Context {
+	return context.WithValue(ctx, progressTextKey{}, progressText{minRunes: minRunes, cb: cb})
+}
+
+func progressTextFrom(ctx context.Context) (func(string), int) {
+	p, ok := ctx.Value(progressTextKey{}).(progressText)
+	if !ok || p.cb == nil {
+		return nil, 0
+	}
+	return p.cb, p.minRunes
+}

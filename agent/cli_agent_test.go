@@ -78,3 +78,37 @@ func TestChatClaudeKeepsEarlierTurnResults(t *testing.T) {
 		t.Fatalf("interim=%q final=%q", interim, got)
 	}
 }
+
+// Text written before another tool call is progress; the final text is not
+// sent twice; short narration is skipped.
+func TestChatClaudeSendsMidTurnProgress(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude")
+	line := func(content string) string {
+		return "echo '{\"type\":\"assistant\",\"session_id\":\"s1\",\"message\":{\"content\":[" + content + "]}}'\n"
+	}
+	script := "#!/bin/sh\n" +
+		line(`{"type":"text","text":"让我看看"}`) +
+		line(`{"type":"tool_use","name":"Bash"}`) +
+		line(`{"type":"text","text":"数据看完了：10 组间歇配速都在 4:05 左右，但组间心率压不回 145。"}`) +
+		line(`{"type":"tool_use","name":"Bash"}`) +
+		line(`{"type":"text","text":"最终结论：间歇强度被稀释了，明天长距离前 3 km 要控速，整体仍按计划推进。"}`) +
+		"echo '{\"type\":\"result\",\"session_id\":\"s1\",\"result\":\"最终结论：间歇强度被稀释了，明天长距离前 3 km 要控速，整体仍按计划推进。\",\"is_error\":false}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := NewCLIAgent(CLIAgentConfig{Name: "claude", Command: fake, Cwd: dir})
+	var progress []string
+	ctx := WithProgressText(context.Background(), 20, func(s string) { progress = append(progress, s) })
+	got, err := a.Chat(ctx, "conv1", "hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(progress) != 1 || !strings.HasPrefix(progress[0], "数据看完了") {
+		t.Fatalf("progress = %q", progress)
+	}
+	if !strings.HasPrefix(got, "最终结论") {
+		t.Fatalf("final = %q", got)
+	}
+}
