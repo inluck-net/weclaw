@@ -44,6 +44,13 @@ type Handler struct {
 	saveDir       string     // directory to save images/files to
 	seenMsgs      sync.Map   // map[int64]time.Time — dedup by message_id
 	cronStore     *CronStore // cron job store (nil if not configured)
+
+	// inluck fork (see inluck_ux.go)
+	ux           UXOptions
+	chatGates    sync.Map // userID -> chan struct{} (cap 1)
+	activityMu   sync.Mutex
+	lastActivity map[string]time.Time // agent|user -> last finished run
+	activityPath string
 }
 
 // ContextTokens exposes the per-user context-token cache (used by the
@@ -370,10 +377,20 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 	}
 	images := extractImages(msg)
 	if len(images) > 0 {
+		release, ok := h.acquireChat(ctx, client, msg)
+		if !ok {
+			return
+		}
+		defer release()
 		h.handleImageMessage(ctx, client, msg, text, images)
 		return
 	}
 	if video := extractVideo(msg); video != nil {
+		release, ok := h.acquireChat(ctx, client, msg)
+		if !ok {
+			return
+		}
+		defer release()
 		h.handleVideoMessage(ctx, client, msg, text, video)
 		return
 	}
@@ -429,7 +446,15 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 			}
 			return
 		} else if trimmed == "/new" || trimmed == "/clear" {
+			release, ok := h.acquireChat(ctx, client, msg)
+			if !ok {
+				return
+			}
+			defer release()
 			reply := h.resetDefaultSession(ctx, msg.FromUserID)
+			if greeting, ok := h.newSessionGreeting(ctx, client, msg); ok {
+				reply = greeting
+			}
 			if err := SendTextReply(ctx, client, msg.FromUserID, reply, msg.ContextToken, clientID); err != nil {
 				log.Printf("[handler] failed to send reply to %s: %v", msg.FromUserID, err)
 			}
@@ -454,6 +479,12 @@ func (h *Handler) HandleMessage(ctx context.Context, client *ilink.Client, msg i
 		}
 		return
 	}
+
+	release, ok := h.acquireChat(ctx, client, msg)
+	if !ok {
+		return
+	}
+	defer release()
 
 	// Route: "/agentname message" or "@agent1 @agent2 message" -> specific agent(s)
 	agentNames, message := h.parseCommand(text)
@@ -526,7 +557,7 @@ func (h *Handler) sendToDefaultAgent(ctx context.Context, client *ilink.Client, 
 		var err error
 		reply, err = h.chatWithAgent(ctx, ag, client, msg, text)
 		if err != nil {
-			reply = fmt.Sprintf("Error: %v", err)
+			reply = errorReply(err)
 		}
 	} else {
 		log.Printf("[handler] agent not ready, using echo mode for %s", msg.FromUserID)
@@ -551,7 +582,7 @@ func (h *Handler) sendToNamedAgent(ctx context.Context, client *ilink.Client, ms
 	defer stopTyping()
 	reply, err := h.chatWithAgent(ctx, ag, client, msg, message)
 	if err != nil {
-		reply = fmt.Sprintf("Error: %v", err)
+		reply = errorReply(err)
 	}
 	stopTyping()
 	h.sendReplyWithMedia(ctx, client, msg, name, reply, clientID)
@@ -571,12 +602,12 @@ func (h *Handler) broadcastToAgents(ctx context.Context, client *ilink.Client, m
 		go func(n string) {
 			ag, err := h.getAgent(ctx, n)
 			if err != nil {
-				ch <- result{name: n, reply: fmt.Sprintf("Error: %v", err)}
+				ch <- result{name: n, reply: errorReply(err)}
 				return
 			}
 			reply, err := h.chatWithAgent(ctx, ag, client, msg, message)
 			if err != nil {
-				ch <- result{name: n, reply: fmt.Sprintf("Error: %v", err)}
+				ch <- result{name: n, reply: errorReply(err)}
 				return
 			}
 			ch <- result{name: n, reply: reply}
@@ -594,12 +625,16 @@ func (h *Handler) broadcastToAgents(ctx context.Context, client *ilink.Client, m
 
 // sendReplyWithMedia sends a text reply and any extracted image URLs.
 func (h *Handler) sendReplyWithMedia(ctx context.Context, client *ilink.Client, msg ilink.WeixinMessage, agentName, reply, clientID string) {
+	if strings.TrimSpace(reply) == "" {
+		return // nothing left to send (e.g. the answer already went out as an interim reply)
+	}
 	imageURLs := ExtractImageURLs(reply)
 	attachmentPaths := extractLocalAttachmentPaths(reply)
 	allowedRoots := h.allowedAttachmentRoots(agentName)
 
 	var sentPaths []string
 	var failedPaths []string
+	linked := make(map[string]string)
 	for _, attachmentPath := range attachmentPaths {
 		if !isAllowedAttachmentPath(attachmentPath, allowedRoots) {
 			log.Printf("[handler] rejected attachment outside allowed roots for agent %q: %s", agentName, attachmentPath)
@@ -608,12 +643,22 @@ func (h *Handler) sendReplyWithMedia(ctx context.Context, client *ilink.Client, 
 		}
 		if err := SendMediaFromPath(ctx, client, msg.FromUserID, attachmentPath, msg.ContextToken); err != nil {
 			log.Printf("[handler] failed to send attachment to %s: %v", msg.FromUserID, err)
+			if cmd := h.uxOptions().AttachmentFallbackCommand; cmd != "" {
+				url, ferr := publishAttachmentFallback(ctx, cmd, attachmentPath)
+				if ferr == nil {
+					log.Printf("[handler] attachment fallback published %s -> %s", attachmentPath, url)
+					linked[attachmentPath] = url
+					continue
+				}
+				log.Printf("[handler] attachment fallback failed for %s: %v", attachmentPath, ferr)
+			}
 			failedPaths = append(failedPaths, attachmentPath)
 			continue
 		}
 		sentPaths = append(sentPaths, attachmentPath)
 	}
 
+	reply = rewriteLinkedAttachments(reply, linked)
 	reply = rewriteReplyWithAttachmentResults(reply, sentPaths, failedPaths)
 
 	if err := SendTextReply(ctx, client, msg.FromUserID, reply, msg.ContextToken, clientID); err != nil {
@@ -664,6 +709,24 @@ func (h *Handler) chatWithAgentAttachments(ctx context.Context, ag agent.Agent, 
 		}
 	}
 
+	ux := h.uxOptions()
+	key := activityKey(info.Name, userID)
+	var idleNote string
+	if expired, gap := h.idleExpired(key, time.Now(), ux.IdleReset); expired {
+		if _, rerr := ag.ResetSession(ctx, userID); rerr != nil {
+			log.Printf("[handler] idle reset failed for %s: %v", userID, rerr)
+		} else {
+			log.Printf("[handler] idle reset for %s on %s after %s", userID, info.Name, gap.Round(time.Minute))
+			idleNote = fmt.Sprintf("（距上次对话已 %s，已自动开新会话）\n", humanGap(gap))
+		}
+	}
+	defer h.touchActivity(key, time.Now())
+
+	interimCb, interimCount := h.interimSender(ctx, client, msg, info.Name)
+	if client != nil {
+		ctx = agent.WithInterimReply(ctx, interimCb)
+	}
+
 	var reply string
 	var err error
 	if attachmentProgressAgent, ok := ag.(agent.AttachmentProgressChatAgent); ok {
@@ -680,12 +743,17 @@ func (h *Handler) chatWithAgentAttachments(ctx context.Context, ag agent.Agent, 
 	elapsed := time.Since(start)
 
 	if err != nil {
+		if n := interimCount(); n > 0 {
+			// An earlier reply already reached the user; don't follow it with "Error:".
+			log.Printf("[handler] agent error after %d interim reply(s) (%s, elapsed=%s): %v", n, info, elapsed, err)
+			return "", errRepliedAlready
+		}
 		log.Printf("[handler] agent error (%s, elapsed=%s): %v", info, elapsed, err)
 		return "", err
 	}
 
 	log.Printf("[handler] agent replied (%s, elapsed=%s): %q", info, elapsed, truncate(reply, 100))
-	return reply, nil
+	return idleNote + reply, nil
 }
 
 func (h *Handler) toolProgressForwarder(ctx context.Context, client *ilink.Client, msg ilink.WeixinMessage) func(agent.ToolProgressEvent) {
@@ -1087,7 +1155,7 @@ func (h *Handler) handleImageMessage(ctx context.Context, client *ilink.Client, 
 		var err error
 		reply, err = h.chatWithAgentAttachments(ctx, ag, client, msg, text, attachments)
 		if err != nil {
-			reply = fmt.Sprintf("Error: %v", err)
+			reply = errorReply(err)
 		}
 	} else {
 		reply = fmt.Sprintf("Saved image: %s", attachments[0].Path)
@@ -1198,7 +1266,7 @@ func (h *Handler) handleVideoMessage(ctx context.Context, client *ilink.Client, 
 	if ag := h.getDefaultAgent(); ag != nil {
 		reply, err = h.chatWithAgentAttachments(ctx, ag, client, msg, text, attachments)
 		if err != nil {
-			reply = fmt.Sprintf("Error: %v", err)
+			reply = errorReply(err)
 		}
 	} else {
 		reply = fmt.Sprintf("Saved video: %s", filePath)

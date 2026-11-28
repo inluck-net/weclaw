@@ -8,8 +8,10 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -176,7 +178,65 @@ func decryptAESECB(ciphertext, key []byte) ([]byte, error) {
 	return plaintext[:len(plaintext)-padLen], nil
 }
 
+// cdnUploadAttempts: OpenClaw's WeChat plugin retries 5xx uploads (3 tries);
+// two keeps a failing send under ~30 s on a slow link (judgment call).
+var (
+	cdnUploadAttempts = 2
+	cdnRetryDelay     = 2 * time.Second
+)
+
+// cdnUploadError carries the CDN's own error headers. The body of a failed
+// upload is empty; the reason is only in X-Error-Code / X-Error-Message
+// (e.g. -5104001 when an upload takes longer than ~12 s).
+type cdnUploadError struct {
+	Status  int
+	Code    string
+	Message string
+	Body    string
+}
+
+func (e *cdnUploadError) Error() string {
+	s := fmt.Sprintf("CDN upload HTTP %d", e.Status)
+	if e.Code != "" {
+		s += " x-error-code=" + e.Code
+	}
+	if e.Message != "" {
+		s += " x-error-message=" + e.Message
+	}
+	if e.Body != "" {
+		s += ": " + e.Body
+	}
+	return s
+}
+
 func uploadToCDN(ctx context.Context, encrypted []byte, cdnURL string) (string, error) {
+	var lastErr error
+	for attempt := 1; attempt <= cdnUploadAttempts; attempt++ {
+		param, err := uploadToCDNOnce(ctx, encrypted, cdnURL)
+		if err == nil {
+			return param, nil
+		}
+		lastErr = err
+		var ue *cdnUploadError
+		if errors.As(err, &ue) && ue.Status < 500 {
+			return "", err // 4xx: retrying the same request won't help
+		}
+		if ctx.Err() != nil {
+			return "", err
+		}
+		log.Printf("[cdn] upload attempt %d/%d failed (%d bytes): %v", attempt, cdnUploadAttempts, len(encrypted), err)
+		if attempt < cdnUploadAttempts {
+			select {
+			case <-time.After(cdnRetryDelay):
+			case <-ctx.Done():
+				return "", lastErr
+			}
+		}
+	}
+	return "", lastErr
+}
+
+func uploadToCDNOnce(ctx context.Context, encrypted []byte, cdnURL string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cdnURL, bytes.NewReader(encrypted))
 	if err != nil {
 		return "", err
@@ -184,6 +244,7 @@ func uploadToCDN(ctx context.Context, encrypted []byte, cdnURL string) (string, 
 	req.Header.Set("Content-Type", "application/octet-stream")
 
 	client := &http.Client{Timeout: 60 * time.Second}
+	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -191,15 +252,20 @@ func uploadToCDN(ctx context.Context, encrypted []byte, cdnURL string) (string, 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("CDN upload HTTP %d: %s", resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		return "", &cdnUploadError{
+			Status:  resp.StatusCode,
+			Code:    resp.Header.Get("X-Error-Code"),
+			Message: resp.Header.Get("X-Error-Message"),
+			Body:    strings.TrimSpace(string(body)),
+		}
 	}
 
 	downloadParam := resp.Header.Get("X-Encrypted-Param")
 	if downloadParam == "" {
 		return "", fmt.Errorf("CDN upload: missing X-Encrypted-Param header")
 	}
-
+	log.Printf("[cdn] uploaded %d bytes in %s", len(encrypted), time.Since(start).Round(100*time.Millisecond))
 	return downloadParam, nil
 }
 

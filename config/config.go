@@ -15,6 +15,11 @@ type Config struct {
 	SaveDir      string                 `json:"save_dir,omitempty"`
 	Agents       map[string]AgentConfig `json:"agents"`
 	Heartbeat    HeartbeatConfig        `json:"heartbeat,omitempty"`
+
+	// inluck fork options (all off when unset)
+	AttachmentFallbackCommand string `json:"attachment_fallback_command,omitempty"` // <cmd> <file> → prints URL
+	IdleResetMinutes          int    `json:"idle_reset_minutes,omitempty"`          // 0 = never
+	NewSessionPrompt          string `json:"new_session_prompt,omitempty"`          // warm-up turn after /new
 }
 
 // HeartbeatConfig holds heartbeat runner configuration.

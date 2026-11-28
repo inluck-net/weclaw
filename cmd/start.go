@@ -129,6 +129,11 @@ func runStart(cmd *cobra.Command, args []string) error {
 
 	// Load custom aliases from agent configs
 	handler.SetCustomAliases(config.BuildAliasMap(cfg.Agents))
+	handler.SetUXOptions(messaging.UXOptions{
+		AttachmentFallbackCommand: cfg.AttachmentFallbackCommand,
+		IdleReset:                 time.Duration(cfg.IdleResetMinutes) * time.Minute,
+		NewSessionPrompt:          cfg.NewSessionPrompt,
+	})
 
 	// Set save directory for images/files if configured
 	if cfg.SaveDir != "" {

@@ -153,3 +153,18 @@ func MessageWithAttachmentFallback(message string, attachments []Attachment) str
 	b.WriteString("\nPlease inspect and process the attachment(s) as needed.")
 	return b.String()
 }
+
+type interimReplyKey struct{}
+
+// WithInterimReply attaches a callback that receives a finished reply which is
+// not the run's last one. claude -p emits one "result" per turn and stays alive
+// while background tasks run, so a run can answer, keep working, and answer
+// again; without this only the last answer was kept and earlier ones were lost.
+func WithInterimReply(ctx context.Context, cb func(string)) context.Context {
+	return context.WithValue(ctx, interimReplyKey{}, cb)
+}
+
+func interimReplyFrom(ctx context.Context) func(string) {
+	cb, _ := ctx.Value(interimReplyKey{}).(func(string))
+	return cb
+}

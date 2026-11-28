@@ -39,3 +39,42 @@ func TestChatClaudeSurvivesOversizedStreamLine(t *testing.T) {
 		t.Fatalf("Chat = %q, want %q", got, "v3 is ready")
 	}
 }
+
+// A run that answers, keeps working (e.g. a background task finishes), then
+// answers again emits two "result" events. Both answers must reach the user.
+func TestChatClaudeKeepsEarlierTurnResults(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "claude")
+	script := "#!/bin/sh\n" +
+		"echo '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s1\"}'\n" +
+		"echo '{\"type\":\"assistant\",\"session_id\":\"s1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}]}}'\n" +
+		"echo '{\"type\":\"result\",\"session_id\":\"s1\",\"result\":\"first answer\",\"is_error\":false}'\n" +
+		"echo '{\"type\":\"system\",\"subtype\":\"task_notification\",\"session_id\":\"s1\"}'\n" +
+		"echo '{\"type\":\"assistant\",\"session_id\":\"s1\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"background done\"}]}}'\n" +
+		"echo '{\"type\":\"result\",\"session_id\":\"s1\",\"result\":\"background done\",\"is_error\":false}'\n"
+	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a := NewCLIAgent(CLIAgentConfig{Name: "claude", Command: fake, Cwd: dir})
+
+	// Without a callback both answers are joined.
+	got, err := a.Chat(context.Background(), "conv1", "hi")
+	if err != nil {
+		t.Fatalf("Chat error: %v", err)
+	}
+	if got != "first answer\n\nbackground done" {
+		t.Fatalf("Chat = %q", got)
+	}
+
+	// With a callback the first answer is handed out as soon as work resumes.
+	var interim []string
+	ctx := WithInterimReply(context.Background(), func(s string) { interim = append(interim, s) })
+	got, err = a.Chat(ctx, "conv2", "hi")
+	if err != nil {
+		t.Fatalf("Chat error: %v", err)
+	}
+	if len(interim) != 1 || interim[0] != "first answer" || got != "background done" {
+		t.Fatalf("interim=%q final=%q", interim, got)
+	}
+}

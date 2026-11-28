@@ -181,9 +181,26 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 	log.Printf("[cli] spawned process (command=%s, pid=%d, conversation=%s)", a.command, cmd.Process.Pid, conversationID)
 
 	// Parse streaming JSON events
-	var result string
+	var result string // latest result not yet handed out
 	var newSessionID string
 	var assistantTexts []string
+	var earlier []string // superseded results (joined into the reply when no callback)
+	onInterim := interimReplyFrom(ctx)
+	// flushResult hands out the pending result once the agent is seen working
+	// again after it (a later turn follows), so it is not overwritten.
+	flushResult := func() {
+		if strings.TrimSpace(result) == "" {
+			result = ""
+			return
+		}
+		if onInterim != nil {
+			onInterim(result)
+		} else {
+			earlier = append(earlier, strings.TrimSpace(result))
+		}
+		result = ""
+		assistantTexts = nil
+	}
 
 	scanner := bufio.NewScanner(stdout)
 	// A Read of an image puts its base64 on one stream-json line (~1.3 MB for a
@@ -210,10 +227,20 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 		switch event.Type {
 		case "result":
 			if event.IsError {
-				return "", fmt.Errorf("%s returned error: %s", a.name, event.Result)
+				if result == "" && len(earlier) == 0 {
+					return "", fmt.Errorf("%s returned error: %s", a.name, event.Result)
+				}
+				log.Printf("[cli] later turn returned error after an earlier reply (command=%s): %s", a.command, event.Result)
+				continue
+			}
+			if result != "" {
+				flushResult()
 			}
 			result = event.Result
 		case "assistant":
+			if result != "" {
+				flushResult()
+			}
 			// Newer claude CLI versions send text in assistant events
 			// instead of the result event's result field.
 			if event.Message != nil {
@@ -260,6 +287,13 @@ func (a *CLIAgent) chatClaude(ctx context.Context, conversationID string, messag
 	}
 
 	result = strings.TrimSpace(result)
+	if len(earlier) > 0 {
+		parts := earlier
+		if result != "" && result != earlier[len(earlier)-1] {
+			parts = append(parts, result)
+		}
+		result = strings.Join(parts, "\n\n")
+	}
 	if result == "" {
 		return "", fmt.Errorf("%s returned empty response", a.name)
 	}
